@@ -1,0 +1,65 @@
+using System.Globalization;
+
+namespace ResilientBatchIngestor;
+
+public static class CsvIngestor
+{
+    static readonly string[] TimestampFormats = ["yyyy-MM-dd HH:mm:ss", "yyyy-MM-ddTHH:mm:ss", "yyyy-MM-dd"];
+
+    // processedIds hem önceki işlemleri verir hem de kabul edilen yeni Id'lerle güncellenir; böylece
+    // aynı küme sonraki dosyalara geçirilirse dosyalar arası tekrar da engellenir.
+    // shortcut: tırnaklı alan/virgüllü değer desteklenmiyor, ihtiyaç olursa gerçek CSV ayrıştırıcıya geç.
+    public static IngestionSummary Ingest(IEnumerable<string> lines, HashSet<string> processedIds)
+    {
+        var accepted = new List<ValidTransaction>();
+        var duplicates = new List<DuplicateSkipped>();
+        var quarantined = new List<QuarantinedRow>();
+        var total = 0;
+        var lineNo = 0;
+
+        foreach (var line in lines)
+        {
+            lineNo++;
+            if (string.IsNullOrWhiteSpace(line)) continue;
+            if (lineNo == 1 && line.StartsWith("TransactionId", StringComparison.OrdinalIgnoreCase)) continue;
+            total++;
+
+            var error = TryParse(line, out var tx);
+            if (error is not null)
+            {
+                quarantined.Add(new QuarantinedRow(lineNo, line, error));
+                continue;
+            }
+
+            // Tekrar kontrolü yalnızca geçerli satırlara uygulanır; bozuk satır Id'yi "görülmüş" yapmaz.
+            if (!processedIds.Add(tx!.TransactionId))
+                duplicates.Add(new DuplicateSkipped(lineNo, tx.TransactionId));
+            else
+                accepted.Add(tx);
+        }
+
+        return new IngestionSummary(total, accepted.Count, duplicates.Count, quarantined.Count, accepted, duplicates, quarantined);
+    }
+
+    static string? TryParse(string line, out ValidTransaction? tx)
+    {
+        tx = null;
+        var f = line.Split(',');
+        if (f.Length != 5) return $"Beklenen 5 sütun, bulunan {f.Length}";
+
+        var id = f[0].Trim();
+        var branch = f[2].Trim();
+        var channel = f[4].Trim();
+        if (id.Length == 0 || branch.Length == 0 || channel.Length == 0) return "Zorunlu alan boş";
+
+        if (!DateTime.TryParseExact(f[1].Trim(), TimestampFormats, CultureInfo.InvariantCulture, DateTimeStyles.None, out var ts))
+            return "Geçersiz tarih";
+
+        if (!decimal.TryParse(f[3].Trim(), NumberStyles.Number, CultureInfo.InvariantCulture, out var amount))
+            return "Tutar sayısal değil";
+        if (amount <= 0) return "Tutar sıfır veya negatif";
+
+        tx = new ValidTransaction(id, ts, branch, amount, channel);
+        return null;
+    }
+}

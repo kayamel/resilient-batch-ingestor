@@ -6,6 +6,8 @@ Branch and warehouse systems send daily transaction CSV files, and those files a
 
 This project reads each row on its own, validates it, and sorts it into one of three outcomes: accepted, skipped as a duplicate, or quarantined with the line number, the raw text and the reason. A bad row never stops the file. Results are stored in SQLite, so running the same file (or an overlapping one) again does not insert anything twice.
 
+![Resilient Batch Ingestor CLI Output](docs/cli_preview.png)
+
 ## Core Capabilities
 
 - **Fault isolation:** every row is validated independently. A row with a missing column, a zero or negative amount, a non-numeric amount, an invalid timestamp or an empty required field is quarantined and the rest of the file continues.

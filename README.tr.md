@@ -6,6 +6,8 @@
 
 Bu proje her satırı ayrı ayrı okur, doğrular ve üç sonuçtan birine ayırır: kabul edilir, tekrar olarak atlanır ya da satır numarası, ham metin ve hata sebebiyle karantinaya alınır. Hatalı bir satır dosyanın akışını durdurmaz. Sonuçlar SQLite'a yazılır; aynı dosya (veya içeriği kısmen aynı olan bir dosya) tekrar çalıştırıldığında hiçbir kayıt ikinci kez eklenmez.
 
+![Hatalı Veri Akışı Onarıcı CLI Çıktısı](docs/cli_preview.png)
+
 ## Temel Özellikler
 
 - **Hata izolasyonu:** her satır bağımsız doğrulanır. Sütunu eksik, tutarı sıfır/negatif veya sayısal olmayan, tarihi geçersiz ya da zorunlu alanı boş olan satır karantinaya alınır, dosyanın geri kalanı işlenmeye devam eder.

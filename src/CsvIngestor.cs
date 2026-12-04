@@ -20,14 +20,15 @@ public static class CsvIngestor
         foreach (var line in lines)
         {
             lineNo++;
-            if (string.IsNullOrWhiteSpace(line)) continue;
-            if (lineNo == 1 && line.StartsWith("TransactionId", StringComparison.OrdinalIgnoreCase)) continue;
+            // BOM yalnızca ilk satırda olabilir; başlık satırı veri sayılmaz.
+            var text = lineNo == 1 ? line.TrimStart('﻿') : line;
+            if (lineNo == 1 && text.TrimStart().StartsWith("TransactionId", StringComparison.OrdinalIgnoreCase)) continue;
             total++;
 
-            var error = TryParse(line, out var tx);
+            var error = TryParse(text, out var tx);
             if (error is not null)
             {
-                quarantined.Add(new QuarantinedRow(lineNo, line, error));
+                quarantined.Add(new QuarantinedRow(lineNo, text, error));
                 continue;
             }
 
@@ -44,6 +45,7 @@ public static class CsvIngestor
     static string? TryParse(string line, out ValidTransaction? tx)
     {
         tx = null;
+        if (string.IsNullOrWhiteSpace(line)) return "Satır boş";
         var f = line.Split(',');
         if (f.Length != 5) return $"Beklenen 5 sütun, bulunan {f.Length}";
 

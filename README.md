@@ -1,0 +1,102 @@
+# resilient-batch-ingestor
+
+[Türkçe Dokümantasyon](README.tr.md)
+
+Branch and warehouse systems send daily transaction CSV files, and those files are often damaged: rows with missing columns, non-numeric or negative amounts, malformed dates, and whole files re-sent after a network interruption with the same `TransactionId` values. A loader that throws on the first bad row loses the rest of the file, and a loader that blindly re-inserts creates duplicate transactions.
+
+This project reads each row on its own, validates it, and sorts it into one of three outcomes: accepted, skipped as a duplicate, or quarantined with the line number, the raw text and the reason. A bad row never stops the file. Results are stored in SQLite, so running the same file (or an overlapping one) again does not insert anything twice.
+
+## Core Capabilities
+
+- **Fault isolation:** every row is validated independently. A row with a missing column, a zero or negative amount, a non-numeric amount, an invalid timestamp or an empty required field is quarantined and the rest of the file continues.
+- **Idempotency:** a `TransactionId` that appears twice in one file, or that is already in `accepted_transactions` from an earlier file, is reported as `DuplicateSkipped` and is not counted as an error. A quarantined row does not mark its id as seen.
+- **Atomic writes:** accepted transactions and quarantined rows from one file are written in a single SQLite transaction. If the write fails, nothing from that file is stored.
+- **Input cleanup:** a UTF-8 BOM on the first line is removed, the header line is skipped, and leading/trailing whitespace in fields is trimmed. Blank and whitespace-only lines are quarantined with the reason "Satır boş" rather than silently dropped.
+
+Accepted timestamp formats: `yyyy-MM-dd HH:mm:ss`, `yyyy-MM-ddTHH:mm:ss`, `yyyy-MM-dd`. Amounts are parsed with the invariant culture (`.` as decimal separator) and must be greater than zero.
+
+## Storage Schema
+
+`accepted_transactions` holds valid, non-duplicate transactions.
+
+| Column | Type | Role |
+|---|---|---|
+| `TransactionId` | TEXT, primary key | Idempotency key; the primary key also prevents a second insert at the database level |
+| `Timestamp` | TEXT | Transaction time, ISO 8601 (`yyyy-MM-ddTHH:mm:ss`) |
+| `BranchCode` | TEXT | Source branch |
+| `Amount` | TEXT | Decimal stored as text to avoid floating-point rounding |
+| `Channel` | TEXT | For example POS, Online, Mobile |
+| `IngestedAt` | TEXT | UTC time the row was written |
+
+`quarantined_rows` holds rows that failed validation.
+
+| Column | Type | Role |
+|---|---|---|
+| `Id` | INTEGER, primary key, autoincrement | Row identifier |
+| `SourceFile` | TEXT | File name the row came from |
+| `LineNumber` | INTEGER | 1-based line number in that file (the header is line 1) |
+| `RawLine` | TEXT | Original line text, for manual review |
+| `Reason` | TEXT | Why the row was rejected |
+| `QuarantinedAt` | TEXT | UTC time the row was written |
+
+Duplicates are reported in the summary but are not stored in either table.
+
+## Project Structure
+
+```
+src/        Core library: models, CsvIngestor (parsing, validation, duplicate detection), SqliteBatchStore
+cli/        Console app that ingests one CSV file into batch_ingest.db and prints the summary
+tests/      xUnit tests for the ingestor and the SQLite persistence
+samples/    branch_transactions.csv, a 14-row file with valid, duplicate and broken rows
+```
+
+`CsvIngestor.Ingest(lines, processedIds)` is a static method that takes the lines and the set of known ids and returns an `IngestionSummary` (`TotalRows`, `AcceptedCount`, `DuplicateCount`, `QuarantinedCount` and the three lists). `SqliteBatchStore` loads the known ids and saves a summary. There is no other layer between them.
+
+## Getting Started
+
+Requires the .NET 10 SDK.
+
+```
+dotnet test
+dotnet run --project cli -- samples/branch_transactions.csv
+```
+
+The CLI creates `batch_ingest.db` in the current directory if it does not exist.
+
+## Example CLI Output
+
+First run of `samples/branch_transactions.csv` (14 data rows):
+
+```
+Toplam satir : 14
+Kabul edilen : 7
+Duplicate    : 2
+Karantina    : 5
+  [Duplicate] satir 5: T1002
+  [Duplicate] satir 13: T1003
+  [Karantina] satir 6: Beklenen 5 sütun, bulunan 4 | T1004,2024-03-15 09:41:10,IST01,310.75
+  [Karantina] satir 7: Geçersiz tarih | T1005,15/13/2024 10:02:11,ANK02,520.00,Mobile
+  [Karantina] satir 8: Tutar sıfır veya negatif | T1006,2024-03-15 10:20:45,IZM03,0,POS
+  [Karantina] satir 9: Tutar sıfır veya negatif | T1007,2024-03-15 10:33:19,IZM03,-75.25,Online
+  [Karantina] satir 10: Tutar sayısal değil | T1008,2024-03-15 10:48:56,ANK02,abc,Mobile
+```
+
+Second run of the same file. All seven valid rows (nine lines, because two ids appear twice) are now duplicates of what is already in the database:
+
+```
+Toplam satir : 14
+Kabul edilen : 0
+Duplicate    : 9
+Karantina    : 5
+```
+
+Line numbers count the header as line 1. The console labels and the quarantine reasons are in Turkish: "Beklenen 5 sütun" is "expected 5 columns", "Geçersiz tarih" is "invalid date", "Tutar sıfır veya negatif" is "amount is zero or negative", "Tutar sayısal değil" is "amount is not numeric", "Zorunlu alan boş" is "required field is empty".
+
+## Current Limitations
+
+- Fields are split with `Split(',')`, so RFC 4180 quoted fields that contain commas are not supported. Such a row is quarantined for having too many columns. A real CSV parser is needed for that.
+- One file is processed per CLI run. The lines are read lazily, but the accepted, duplicate and quarantined lists are held in memory until the file is saved, so very large files need batching.
+- Quarantined rows are appended on every run. Re-running a file with bad rows stores those rows again.
+- Only the three timestamp formats above are accepted; ambiguous formats such as `15/03/2024` are quarantined.
+
+Copyright (c) 2026 Melisa Kaya. All rights reserved.

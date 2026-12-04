@@ -1,0 +1,7 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/ResilientBatchIngestor.csproj" />
+  </Folder>
+  <Project Path="cli/cli.csproj" />
+  <Project Path="tests/tests.csproj" />
+</Solution>

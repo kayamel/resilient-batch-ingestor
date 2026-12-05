@@ -26,20 +26,27 @@ public class SqliteBatchStore
                 LineNumber INTEGER NOT NULL,
                 RawLine TEXT NOT NULL,
                 Reason TEXT NOT NULL,
-                QuarantinedAt TEXT NOT NULL);
+                QuarantinedAt TEXT NOT NULL,
+                UNIQUE (SourceFile, LineNumber));
             """;
         cmd.ExecuteNonQuery();
     }
 
-    public HashSet<string> LoadProcessedIds()
+    public Dictionary<string, ValidTransaction> LoadAccepted()
     {
         using var conn = Open();
         using var cmd = conn.CreateCommand();
-        cmd.CommandText = "SELECT TransactionId FROM accepted_transactions";
+        cmd.CommandText = "SELECT TransactionId, Timestamp, BranchCode, Amount, Channel FROM accepted_transactions";
         using var reader = cmd.ExecuteReader();
-        var ids = new HashSet<string>();
-        while (reader.Read()) ids.Add(reader.GetString(0));
-        return ids;
+        var known = new Dictionary<string, ValidTransaction>();
+        while (reader.Read())
+            known[reader.GetString(0)] = new ValidTransaction(
+                reader.GetString(0),
+                DateTime.Parse(reader.GetString(1), CultureInfo.InvariantCulture),
+                reader.GetString(2),
+                decimal.Parse(reader.GetString(3), CultureInfo.InvariantCulture),
+                reader.GetString(4));
+        return known;
     }
 
     // Tek transaction: hata olursa ne kabul edilenler ne karantina satırları yazılır (yarım yazma yok).
@@ -67,7 +74,7 @@ public class SqliteBatchStore
         {
             using var cmd = conn.CreateCommand();
             cmd.Transaction = tx;
-            cmd.CommandText = "INSERT INTO quarantined_rows (SourceFile, LineNumber, RawLine, Reason, QuarantinedAt) VALUES ($file, $line, $raw, $reason, $at)";
+            cmd.CommandText = "INSERT OR IGNORE INTO quarantined_rows (SourceFile, LineNumber, RawLine, Reason, QuarantinedAt) VALUES ($file, $line, $raw, $reason, $at)";
             cmd.Parameters.AddWithValue("$file", sourceFile);
             cmd.Parameters.AddWithValue("$line", q.LineNumber);
             cmd.Parameters.AddWithValue("$raw", q.RawLine);

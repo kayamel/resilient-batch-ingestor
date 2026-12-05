@@ -1,4 +1,5 @@
 using System.Globalization;
+using Microsoft.VisualBasic.FileIO;
 
 namespace ResilientBatchIngestor;
 
@@ -6,10 +7,10 @@ public static class CsvIngestor
 {
     static readonly string[] TimestampFormats = ["yyyy-MM-dd HH:mm:ss", "yyyy-MM-ddTHH:mm:ss", "yyyy-MM-dd"];
 
-    // processedIds hem önceki işlemleri verir hem de kabul edilen yeni Id'lerle güncellenir; böylece
-    // aynı küme sonraki dosyalara geçirilirse dosyalar arası tekrar da engellenir.
-    // shortcut: tırnaklı alan/virgüllü değer desteklenmiyor, ihtiyaç olursa gerçek CSV ayrıştırıcıya geç.
-    public static IngestionSummary Ingest(IEnumerable<string> lines, HashSet<string> processedIds)
+    // known hem önceki işlemleri verir hem de kabul edilen yeni kayıtlarla güncellenir; böylece
+    // aynı sözlük sonraki dosyalara geçirilirse dosyalar arası tekrar da engellenir.
+    // shortcut: yalnızca tek satırlık tırnaklı alanlar desteklenir, çok satırlı alan gerekirse satırları kayıt bazında oku.
+    public static IngestionSummary Ingest(IEnumerable<string> lines, Dictionary<string, ValidTransaction> known)
     {
         var accepted = new List<ValidTransaction>();
         var duplicates = new List<DuplicateSkipped>();
@@ -33,10 +34,15 @@ public static class CsvIngestor
             }
 
             // Tekrar kontrolü yalnızca geçerli satırlara uygulanır; bozuk satır Id'yi "görülmüş" yapmaz.
-            if (!processedIds.Add(tx!.TransactionId))
+            if (!known.TryGetValue(tx!.TransactionId, out var existing))
+            {
+                known[tx.TransactionId] = tx;
+                accepted.Add(tx);
+            }
+            else if (existing == tx)
                 duplicates.Add(new DuplicateSkipped(lineNo, tx.TransactionId));
             else
-                accepted.Add(tx);
+                quarantined.Add(new QuarantinedRow(lineNo, text, "Aynı kimlik, farklı içerik"));
         }
 
         return new IngestionSummary(total, accepted.Count, duplicates.Count, quarantined.Count, accepted, duplicates, quarantined);
@@ -46,7 +52,16 @@ public static class CsvIngestor
     {
         tx = null;
         if (string.IsNullOrWhiteSpace(line)) return "Satır boş";
-        var f = line.Split(',');
+        string[] f;
+        try
+        {
+            using var parser = new TextFieldParser(new StringReader(line)) { Delimiters = [","], HasFieldsEnclosedInQuotes = true };
+            f = parser.ReadFields() ?? [];
+        }
+        catch (MalformedLineException)
+        {
+            return "Satır ayrıştırılamadı (tırnak hatası)";
+        }
         if (f.Length != 5) return $"Beklenen 5 sütun, bulunan {f.Length}";
 
         var id = f[0].Trim();

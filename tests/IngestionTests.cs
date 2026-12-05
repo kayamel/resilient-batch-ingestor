@@ -19,7 +19,7 @@ public class IngestionTests : IDisposable
 
     IngestionSummary Run(string file, params string[] lines)
     {
-        var summary = CsvIngestor.Ingest(lines, _store.LoadProcessedIds());
+        var summary = CsvIngestor.Ingest(lines, _store.LoadAccepted());
         _store.Save(summary, file);
         return summary;
     }
@@ -61,7 +61,7 @@ public class IngestionTests : IDisposable
     public void DuplicateAcrossFiles_IsSkipped()
     {
         Run("a.csv", Header, "T1,2024-03-15,IST01,5,POS");
-        var s = Run("b.csv", Header, "T1,2024-03-16,IST01,7,POS", "T2,2024-03-16,IST01,7,POS");
+        var s = Run("b.csv", Header, "T1,2024-03-15,IST01,5,POS", "T2,2024-03-16,IST01,7,POS");
 
         Assert.Equal(1, s.AcceptedCount);
         Assert.Equal("T1", Assert.Single(s.Duplicates).TransactionId);
@@ -119,5 +119,56 @@ public class IngestionTests : IDisposable
 
         Assert.Equal(1, s.AcceptedCount);
         Assert.Equal("T1", s.Accepted[0].TransactionId);
+    }
+
+    [Fact]
+    public void SameIdNumericallyEqualAmount_IsDuplicate()
+    {
+        var s = Run("a.csv", Header, "T1,2024-03-15,IST01,100.00,POS", "T1,2024-03-15,IST01,100.0,POS");
+
+        Assert.Equal(1, s.DuplicateCount);
+        Assert.Equal(0, s.QuarantinedCount);
+    }
+
+    [Fact]
+    public void SameIdDifferentAmount_InSameFile_IsQuarantined()
+    {
+        var s = Run("a.csv", Header, "TX-42,2024-03-15,IST01,100.00,POS", "TX-42,2024-03-15,IST01,900.00,POS");
+
+        Assert.Equal(1, s.AcceptedCount);
+        Assert.Equal(0, s.DuplicateCount);
+        Assert.Equal("Aynı kimlik, farklı içerik", Assert.Single(s.Quarantined).Reason);
+        Assert.Equal("100.00", Scalar<string>("SELECT Amount FROM accepted_transactions WHERE TransactionId='TX-42'"));
+    }
+
+    [Fact]
+    public void SameIdDifferentAmount_InLaterRun_IsQuarantined()
+    {
+        Run("a.csv", Header, "TX-42,2024-03-15,IST01,100.00,POS");
+        var s = Run("b.csv", Header, "TX-42,2024-03-15,IST01,900.00,POS");
+
+        Assert.Equal(0, s.AcceptedCount);
+        Assert.Equal("Aynı kimlik, farklı içerik", Assert.Single(s.Quarantined).Reason);
+        Assert.Equal(1, Scalar<int>("SELECT COUNT(*) FROM accepted_transactions"));
+        Assert.Equal("100.00", Scalar<string>("SELECT Amount FROM accepted_transactions WHERE TransactionId='TX-42'"));
+    }
+
+    [Fact]
+    public void RerunningBadFile_DoesNotDuplicateQuarantineRows()
+    {
+        Run("bad.csv", Header, "T1,2024-03-15,IST01,abc,POS");
+        var s = Run("bad.csv", Header, "T1,2024-03-15,IST01,abc,POS");
+
+        Assert.Equal(1, s.QuarantinedCount);
+        Assert.Equal(1, Scalar<int>("SELECT COUNT(*) FROM quarantined_rows"));
+    }
+
+    [Fact]
+    public void QuotedFieldWithComma_IsParsed()
+    {
+        var s = Run("a.csv", Header, "T1,2024-03-15,\"Merkez, Elazığ\",5,POS");
+
+        Assert.Equal(0, s.QuarantinedCount);
+        Assert.Equal("Merkez, Elazığ", Assert.Single(s.Accepted).BranchCode);
     }
 }
